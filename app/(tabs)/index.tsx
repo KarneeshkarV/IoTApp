@@ -1,101 +1,126 @@
-import { Image } from "expo-image";
+import React, { useEffect, useState, useCallback } from "react";
 import {
-  Platform,
   StyleSheet,
-  TextInput,
   View,
+  TextInput,
   Alert,
   ScrollView,
   TouchableOpacity,
   Text,
 } from "react-native";
-import React, { useEffect, useState, useCallback } from "react";
+import { Image } from "expo-image";
 
-// Themed Components (assuming these are part of your project structure)
+// Custom themed components (from your project)
 import { HelloWave } from "@/components/HelloWave";
 import { ThemedText } from "@/components/ThemedText";
 import { ThemedView } from "@/components/ThemedView";
 
-// Expo Libraries
+// Expo libraries for background tasks, notifications, and device info
 import * as BackgroundFetch from "expo-background-fetch";
 import * as TaskManager from "expo-task-manager";
 import * as Notifications from "expo-notifications";
-import { Audio } from "expo-audio";
 import Constants from "expo-constants";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-// --- Constants -----------------------------------------------------------------
+// --- 2. Constants --------------------------------------------------------------
 const API_URL = "https://iot-backend-app-mrpw.onrender.com/get";
 const BACKGROUND_TASK_NAME = "BACKGROUND_TEMP_CHECK";
 const THRESHOLD_STORAGE_KEY = "tempThreshold";
 const LAST_ALERT_TIME_KEY = "lastAlertTime";
-const ALERT_COOLDOWN = 5 * 60 * 1000; // 5 minutes
-
-// Check if running in Expo Go, which has limitations
-const isExpoGo = Constants.executionEnvironment !== "bare";
-
-// --- Background Task Definition (MUST be in the global scope) -----------------
+const ALERT_COOLDOWN_PERIOD = 30 * 1000;
+// Check if the app is running in Expo Go, which has limitations for background tasks.
+const isExpoGo = Constants.executionEnvironment === "standalone";
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true, // This ensures sound plays
+    shouldSetBadge: false,
+  }),
+});
+// --- 3. Background Task Definition ---------------------------------------------
+/**
+ * This task runs in the background to check the temperature periodically.
+ * NOTE: This MUST be defined in the global scope (outside of any component).
+ */
 TaskManager.defineTask(BACKGROUND_TASK_NAME, async () => {
   try {
     console.log("🌡️ Running background temperature check...");
 
+    // Retrieve the user-set temperature threshold from storage
     const storedThreshold = await AsyncStorage.getItem(THRESHOLD_STORAGE_KEY);
-    const tempThreshold = storedThreshold ? parseFloat(storedThreshold) : 40;
+    const tempThreshold = storedThreshold ? parseFloat(storedThreshold) : 40; // Default to 40°C
 
+    // Check the last time a notification was sent to avoid spamming the user
     const lastAlertTime = await AsyncStorage.getItem(LAST_ALERT_TIME_KEY);
     const now = Date.now();
 
+    // Fetch the latest temperature data from the API
     const response = await fetch(API_URL);
-    if (!response.ok) throw new Error("Background fetch failed");
+    if (!response.ok) {
+      throw new Error("Background fetch failed: Server returned an error.");
+    }
 
     const data = await response.json();
+
+    // Check if the data and temperature value exist
     if (data?.currentValue) {
       const tempValue = parseFloat(data.currentValue.slice(-5));
 
+      // Conditions for sending a notification:
+      // 1. Temperature is a valid number.
+      // 2. Temperature is above the user's threshold.
+      // 3. The cooldown period has passed since the last alert.
       if (
         !isNaN(tempValue) &&
         tempValue > tempThreshold &&
-        (!lastAlertTime || parseInt(lastAlertTime, 10) < now - ALERT_COOLDOWN)
+        (!lastAlertTime ||
+          now - parseInt(lastAlertTime, 10) > ALERT_COOLDOWN_PERIOD)
       ) {
+        // Schedule a push notification to be sent immediately
         await Notifications.scheduleNotificationAsync({
           content: {
             title: "🚨 Temperature Alert!",
-            body: `Temperature is ${tempValue}°C, exceeding your threshold of ${tempThreshold}°C.`,
+            body: `The current temperature is ${tempValue}°C, which is above your ${tempThreshold}°C threshold.`,
             sound: "default",
             priority: Notifications.AndroidNotificationPriority.HIGH,
-            vibrate: [0, 250, 250, 250],
+            vibrate: [0, 250, 250, 250], // Vibration pattern
           },
-          trigger: null,
+          trigger: null, // Send immediately
         });
+
+        // Save the timestamp of this alert to enforce the cooldown
         await AsyncStorage.setItem(LAST_ALERT_TIME_KEY, now.toString());
-        console.log("Background notification sent!");
+        console.log("✅ Background notification sent successfully!");
       }
     }
+    // Inform the OS that new data was fetched
     return BackgroundFetch.BackgroundFetchResult.NewData;
   } catch (error) {
-    console.error("Background task error:", error);
+    console.error("❌ Background task error:", error);
+    // Inform the OS that the task failed
     return BackgroundFetch.BackgroundFetchResult.Failed;
   }
 });
 
-// --- Custom Hooks for Logic Separation ---------------------------------------
-
+// --- 4. Custom Hooks (Logic Separation) ----------------------------------------
 /**
- * Manages the temperature threshold state and persistence.
+ * A custom hook to manage the temperature threshold.
+ * It handles loading, saving, and updating the threshold value in both state and local storage.
+ * @param {number} defaultThreshold - The default value if none is stored.
+ * @returns An object with threshold state and functions.
  */
 const useThreshold = (defaultThreshold = 40) => {
-  const [threshold, setThreshold] = useState<number>(defaultThreshold);
-  const [inputValue, setInputValue] = useState<string>(
-    String(defaultThreshold),
-  );
+  const [threshold, setThreshold] = useState(defaultThreshold);
+  const [inputValue, setInputValue] = useState(String(defaultThreshold));
 
+  // Load the saved threshold from AsyncStorage when the component mounts
   useEffect(() => {
     const loadThreshold = async () => {
       try {
-        const stored = await AsyncStorage.getItem(THRESHOLD_STORAGE_KEY);
-        if (stored) {
-          setThreshold(parseFloat(stored));
-          setInputValue(stored);
+        const storedValue = await AsyncStorage.getItem(THRESHOLD_STORAGE_KEY);
+        if (storedValue) {
+          setThreshold(parseFloat(storedValue));
+          setInputValue(storedValue);
         }
       } catch (error) {
         console.error("Failed to load threshold:", error);
@@ -104,6 +129,7 @@ const useThreshold = (defaultThreshold = 40) => {
     loadThreshold();
   }, []);
 
+  // Save the new threshold value to AsyncStorage
   const saveThreshold = useCallback(async () => {
     const newThreshold = parseFloat(inputValue);
     if (!isNaN(newThreshold)) {
@@ -112,13 +138,16 @@ const useThreshold = (defaultThreshold = 40) => {
         await AsyncStorage.setItem(THRESHOLD_STORAGE_KEY, inputValue);
         Alert.alert(
           "Threshold Updated",
-          `The new threshold is set to ${newThreshold}°C.`,
+          `The new alert threshold is now ${newThreshold}°C.`,
         );
       } catch (e) {
-        Alert.alert("Error", "Failed to save threshold.");
+        Alert.alert("Error", "Failed to save the threshold.");
       }
     } else {
-      Alert.alert("Invalid Input", "Please enter a valid number.");
+      Alert.alert(
+        "Invalid Input",
+        "Please enter a valid number for the threshold.",
+      );
     }
   }, [inputValue]);
 
@@ -126,60 +155,63 @@ const useThreshold = (defaultThreshold = 40) => {
 };
 
 /**
- * Manages background task and notification setup.
+ * A custom hook to set up and manage the background fetch task.
+ * @returns {string} The current status of the background task setup.
  */
 const useBackgroundSetup = () => {
-  const [status, setStatus] = useState<string>("Initializing...");
+  const [status, setStatus] = useState("Initializing...");
 
   useEffect(() => {
+    // If running in Expo Go, background tasks are not fully supported.
     if (isExpoGo) {
-      setStatus("Notifications disabled in Expo Go");
+      setStatus("Background tasks are limited in Expo Go.");
       return;
     }
 
-    const setup = async () => {
-      const perms = await Notifications.requestPermissionsAsync();
-      if (perms.status !== "granted") {
+    // This function sets up everything needed for the background task.
+    const setupBackgroundTask = async () => {
+      // Request permissions for notifications
+      const permissions = await Notifications.requestPermissionsAsync();
+      if (permissions.status !== "granted") {
         setStatus("Notification permissions not granted.");
         return;
       }
 
+      // Check if background fetch is restricted on the device
       const fetchStatus = await BackgroundFetch.getStatusAsync();
       if (fetchStatus === BackgroundFetch.BackgroundFetchStatus.Restricted) {
         setStatus("Background fetch is restricted on this device.");
         return;
       }
 
+      // Register the background task if it's not already registered
       const isRegistered =
         await TaskManager.isTaskRegisteredAsync(BACKGROUND_TASK_NAME);
       if (!isRegistered) {
         await BackgroundFetch.registerTaskAsync(BACKGROUND_TASK_NAME, {
-          minimumInterval: 15 * 60, // 15 minutes
-          stopOnTerminate: false,
-          startOnBoot: true,
+          minimumInterval: 15 * 60, // Run approximately every 15 minutes
+          stopOnTerminate: false, // Keep running even if the app is closed
+          startOnBoot: true, // Start the task when the device boots up
         });
+        console.log("Background task registered successfully.");
       }
-      setStatus("Background monitoring active");
+      setStatus("Background monitoring is active.");
     };
 
-    setup().catch((err) => {
+    setupBackgroundTask().catch((err) => {
       console.error("Background setup error:", err);
-      setStatus("Setup failed");
+      setStatus("Failed to set up background task.");
     });
   }, []);
 
   return status;
 };
 
-// --- UI Components -------------------------------------------------------------
-
-const SettingsGroup = ({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) => (
+// --- 5. Reusable UI Components -------------------------------------------------
+/**
+ * A styled container for grouping related settings.
+ */
+const SettingsGroup = ({ title, children }) => (
   <ThemedView style={styles.settingsGroup}>
     <ThemedText type="subtitle" style={styles.groupTitle}>
       {title}
@@ -188,126 +220,93 @@ const SettingsGroup = ({
   </ThemedView>
 );
 
-const StatusIndicator = ({
-  text,
-  isActive,
-}: {
-  text: string;
-  isActive: boolean;
-}) => (
-  <View style={styles.statusContainer}>
-    <View
-      style={[
-        styles.statusIndicatorDot,
-        { backgroundColor: isActive ? COLORS.success : COLORS.danger },
-      ]}
-    />
-    <ThemedText style={styles.statusText}>{text}</ThemedText>
-  </View>
-);
-
-const TemperatureWidget = ({
-  temperature,
-  error,
-  threshold,
-}: {
-  temperature: number | null;
-  error: string | null;
-  threshold: number;
-}) => {
-  const isOverThreshold = temperature !== null && temperature > threshold;
-
-  // Define styles based on the state
-  const widgetStyle = [
-    styles.temperatureWidget,
-    isOverThreshold ? styles.widgetAlert : styles.widgetNormal,
-  ];
-
-  // Correctly define text colors for each state
-  const primaryTextColor = isOverThreshold ? COLORS.textLight : COLORS.primary;
-  const secondaryTextColor = isOverThreshold
-    ? COLORS.textLight
-    : COLORS.textSecondary;
-  const subLabelColor = isOverThreshold
-    ? COLORS.textLight
-    : COLORS.textSecondary;
-
-  const renderContent = () => {
-    if (error) {
-      return (
-        <View style={styles.centeredContent}>
-          <ThemedText style={[styles.errorText]}>⚠️ Error: {error}</ThemedText>
-        </View>
-      );
-    }
-    if (temperature === null) {
-      return (
-        <View style={styles.centeredContent}>
-          <ThemedText
-            style={[styles.tempValue, { color: COLORS.textSecondary }]}
-          >
-            Loading...
-          </ThemedText>
-        </View>
-      );
-    }
+/**
+ * A component to display the current temperature with dynamic styling.
+ */
+const TemperatureWidget = ({ temperature, error, threshold }) => {
+  if (error) {
     return (
-      <>
-        <View style={styles.tempReadingContainer}>
-          <ThemedText style={[styles.tempIcon, { color: primaryTextColor }]}>
-            🌡️
-          </ThemedText>
-          <ThemedText style={[styles.tempValue, { color: primaryTextColor }]}>
-            {temperature.toFixed(1)}°C
-          </ThemedText>
-        </View>
-        <ThemedText style={[styles.tempLabel, { color: secondaryTextColor }]}>
-          {isOverThreshold ? "ALERT! HIGH TEMPERATURE" : "Status: Normal"}
-        </ThemedText>
-        <ThemedText style={[styles.tempSubLabel, { color: subLabelColor }]}>
-          Threshold: {threshold}°C
-        </ThemedText>
-      </>
+      <ThemedView style={[styles.temperatureWidget, styles.widgetError]}>
+        <ThemedText style={styles.errorText}>⚠️ Error</ThemedText>
+        <ThemedText style={styles.errorSubText}>{error}</ThemedText>
+      </ThemedView>
     );
-  };
+  }
 
-  return <ThemedView style={widgetStyle}>{renderContent()}</ThemedView>;
+  if (temperature === null) {
+    return (
+      <ThemedView style={[styles.temperatureWidget, styles.widgetNormal]}>
+        <ThemedText style={[styles.tempValue, { color: COLORS.textSecondary }]}>
+          Loading...
+        </ThemedText>
+      </ThemedView>
+    );
+  }
+
+  const isOverThreshold = temperature > threshold;
+  const widgetStyle = isOverThreshold
+    ? styles.widgetAlert
+    : styles.widgetNormal;
+  const textColor = isOverThreshold ? COLORS.textLight : COLORS.textDark;
+
+  return (
+    <ThemedView style={[styles.temperatureWidget, widgetStyle]}>
+      <View style={styles.tempReadingContainer}>
+        <ThemedText style={[styles.tempValue, { color: textColor }]}>
+          {temperature.toFixed(1)}°C
+        </ThemedText>
+      </View>
+      <ThemedText style={[styles.tempLabel, { color: textColor }]}>
+        {isOverThreshold ? "ALERT: HIGH TEMPERATURE" : "Status: Normal"}
+      </ThemedText>
+      <ThemedText style={[styles.tempSubLabel, { color: textColor }]}>
+        Threshold: {threshold}°C
+      </ThemedText>
+    </ThemedView>
+  );
 };
-// --- Main Screen Component ---------------------------------------------------
 
+// --- 6. Main Screen Component --------------------------------------------------
 export default function HomeScreen() {
+  // Use custom hooks to manage state and logic
   const { threshold, inputValue, setInputValue, saveThreshold } =
     useThreshold(40);
   const backgroundStatus = useBackgroundSetup();
-  const [temperature, setTemperature] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
-  // Foreground temperature fetching and alerting
+  // State for live temperature and potential errors
+  const [temperature, setTemperature] = useState(null);
+  const [error, setError] = useState(null);
+
+  // Effect for fetching temperature data when the app is in the foreground
   useEffect(() => {
     const fetchData = async () => {
       try {
         const response = await fetch(API_URL);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok)
+          throw new Error(`Server error (Status: ${response.status})`);
+
         const data = await response.json();
         if (data?.currentValue) {
           const tempValue = parseFloat(data.currentValue.slice(-5));
-          if (isNaN(tempValue)) throw new Error("Invalid temp data");
+          if (isNaN(tempValue))
+            throw new Error("Received invalid temperature data.");
+
           setTemperature(tempValue);
-          setError(null);
+          setError(null); // Clear previous errors
         } else {
-          throw new Error("Invalid API response");
+          throw new Error("Invalid data format from API.");
         }
-      } catch (e: any) {
-        setError(e.message || "Fetch failed");
+      } catch (e) {
+        setError(e.message || "Failed to fetch data.");
       }
     };
 
-    fetchData(); // Initial fetch
-    const intervalId = setInterval(fetchData, 5000); // Fetch every 5 seconds
+    fetchData(); // Fetch immediately on load
+    const intervalId = setInterval(fetchData, 5000); // And then fetch every 5 seconds
+
+    // Cleanup function: clear the interval when the component unmounts
     return () => clearInterval(intervalId);
   }, []);
-
-  const isBackgroundActive = backgroundStatus.includes("active");
 
   return (
     <ScrollView
@@ -320,7 +319,7 @@ export default function HomeScreen() {
       </ThemedView>
 
       {/* Live Temperature Display */}
-      <SettingsGroup title="Live Temperature 🌡️">
+      <SettingsGroup style={{ color: "black" }} title="Live Temperature 🌡️">
         <TemperatureWidget
           temperature={temperature}
           error={error}
@@ -329,8 +328,10 @@ export default function HomeScreen() {
       </SettingsGroup>
 
       {/* Temperature Threshold Settings */}
-      <SettingsGroup title="Settings 🎯">
-        <ThemedText style={styles.inputLabel}>Alert Threshold</ThemedText>
+      <SettingsGroup title="Alert Settings 🎯">
+        <ThemedText style={styles.inputLabel}>
+          Set alert threshold (°C)
+        </ThemedText>
         <View style={styles.thresholdContainer}>
           <TextInput
             style={styles.thresholdInput}
@@ -341,7 +342,6 @@ export default function HomeScreen() {
             keyboardType="numeric"
             returnKeyType="done"
           />
-          <Text style={styles.thresholdUnit}>°C</Text>
         </View>
         <TouchableOpacity style={styles.button} onPress={saveThreshold}>
           <Text style={styles.buttonText}>Set Threshold</Text>
@@ -350,13 +350,10 @@ export default function HomeScreen() {
 
       {/* Background Monitoring Status */}
       <SettingsGroup title="System Status 📱">
-        <StatusIndicator
-          text={backgroundStatus}
-          isActive={isBackgroundActive}
-        />
+        <ThemedText style={styles.statusText}>{backgroundStatus}</ThemedText>
         {isExpoGo && (
           <ThemedText style={styles.warningText}>
-            Create a development build to test notifications.
+            For full background functionality, create a development build.
           </ThemedText>
         )}
       </SettingsGroup>
@@ -364,15 +361,14 @@ export default function HomeScreen() {
   );
 }
 
-// --- Styles --------------------------------------------------------------------
-
+// --- 7. Styles -----------------------------------------------------------------
 const COLORS = {
   primary: "#007AFF",
   success: "#34C759",
   danger: "#FF3B30",
+  warning: "#FF9500",
   background: "#F2F2F7",
-  widgetNormal: "#FFFFFF",
-  widgetAlert: "#FF3B30",
+  card: "#FFFFFF",
   textLight: "#FFFFFF",
   textDark: "#1C1C1E",
   textSecondary: "#8A8A8E",
@@ -396,48 +392,68 @@ const styles = StyleSheet.create({
     backgroundColor: "transparent",
   },
   settingsGroup: {
-    backgroundColor: COLORS.widgetNormal,
+    backgroundColor: COLORS.card,
     borderRadius: 12,
     padding: 16,
     marginBottom: 20,
     shadowColor: "#000",
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
     shadowRadius: 5,
-    elevation: 2,
+    elevation: 3,
   },
   groupTitle: {
     marginBottom: 12,
     fontWeight: "600",
   },
-  // Temperature Widget
+  // Temperature Widget Styles
   temperatureWidget: {
     borderRadius: 15,
     padding: 20,
     alignItems: "center",
     justifyContent: "center",
-    minHeight: 150,
+    minHeight: 160,
+    transition: "background-color 0.3s ease",
   },
   widgetNormal: {
-    backgroundColor: COLORS.primary,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
   },
   widgetAlert: {
     backgroundColor: COLORS.danger,
   },
+  widgetError: {
+    backgroundColor: COLORS.warning,
+  },
+  tempReadingContainer: {
+    alignItems: "center",
+  },
   tempValue: {
-    fontSize: 48,
+    fontSize: 20,
     fontWeight: "bold",
   },
   tempLabel: {
     fontSize: 16,
     fontWeight: "600",
-    marginTop: 4,
+    marginTop: 8,
   },
   tempSubLabel: {
     fontSize: 14,
     opacity: 0.8,
+    marginTop: 4,
   },
-  // Threshold Input
+  errorText: {
+    fontSize: 20,
+    fontWeight: "bold",
+    color: COLORS.textLight,
+  },
+  errorSubText: {
+    fontSize: 14,
+    color: COLORS.textLight,
+    marginTop: 4,
+  },
+  // Threshold Input Styles
   inputLabel: {
     fontSize: 16,
     color: COLORS.textSecondary,
@@ -454,18 +470,13 @@ const styles = StyleSheet.create({
   },
   thresholdInput: {
     flex: 1,
-    height: 44,
+    height: 48,
     fontSize: 18,
     color: COLORS.textDark,
   },
-  thresholdUnit: {
-    fontSize: 18,
-    fontWeight: "bold",
-    color: COLORS.textSecondary,
-  },
   button: {
     backgroundColor: COLORS.primary,
-    paddingVertical: 12,
+    paddingVertical: 14,
     borderRadius: 8,
     alignItems: "center",
     marginTop: 16,
@@ -475,29 +486,16 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "600",
   },
-  // Status
-  statusContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    padding: 12,
-    backgroundColor: COLORS.background,
-    borderRadius: 8,
-  },
-  statusIndicatorDot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-  },
+  // Status Styles
   statusText: {
     fontSize: 15,
-    flex: 1, // Allow text to wrap
-    color: COLORS.textDark,
+    color: COLORS.textSecondary,
+    textAlign: "center",
   },
   warningText: {
-    color: COLORS.danger,
-    fontStyle: "italic",
+    color: COLORS.warning,
     textAlign: "center",
     marginTop: 10,
+    fontSize: 13,
   },
 });
